@@ -10,6 +10,7 @@ from pathlib import Path
 import subprocess
 import re
 import selectors
+import sys
 import time
 import tempfile
 from urllib.error import HTTPError
@@ -58,9 +59,24 @@ class ControlGitHub(GitHub):
         return raw
 
 
+def _open_canonical(request):
+    if request.get_method() == 'GET' and request.full_url.startswith('https://raw.githubusercontent.com/1Panel-dev/'):
+        for delay in (1, 2):
+            try:
+                return urlopen(request, timeout=60)
+            except HTTPError as error:
+                if error.code not in (500, 502, 503, 504):
+                    raise
+                error.close()
+                print(f'Source GET returned HTTP {error.code}, retrying in {delay}s', file=sys.stderr)
+                time.sleep(delay)
+    return urlopen(request, timeout=60)
+
+
 def canonical_read(url, method='GET', limit=MAX_CONTROL):
+    request = Request(url, method=method, headers={'User-Agent': '1Panel-offline-input-validator'})
     try:
-        with urlopen(Request(url, method=method, headers={'User-Agent': '1Panel-offline-input-validator'}), timeout=60) as response:
+        with _open_canonical(request) as response:
             require(response.geturl() == url and response.status == 200,
                     'Canonical vendor/source endpoint redirected or changed status')
             if method == 'HEAD':
