@@ -8,11 +8,12 @@ import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT/'scripts'), str(ROOT/'tests')]
 from resolved_inventory import ARCHES, canonical, digest
-from resolved_transport import public_controls, resolve, verify_public_payload
+from resolved_transport import canonical_read, public_controls, resolve, verify_public_payload
 from package_public_source import SOURCE_KIND, metadata
 from test_validate_resolved_custom import Fixture
 from test_resolved_inventory import responses
@@ -80,6 +81,36 @@ class Publisher:
 
 
 class PackagePublicTests(unittest.TestCase):
+    def test_busy_configuration_source_keeps_the_first_custom_architecture(self):
+        p = Publisher()
+        url = next(u for u in p.http if u.startswith('https://raw.githubusercontent.com/1Panel-dev/1Panel/'))
+        response = io.BytesIO(p.http[url]['body'])
+        response.geturl = lambda: url
+        response.status = 200
+
+        def read(target, method='GET'):
+            if target == url:
+                return canonical_read(target, method)
+            return p.read(target, method)
+
+        busy = HTTPError(url, 503, 'Backend.max_conn reached', {}, None)
+        with patch('time.sleep'), patch('resolved_transport.urlopen', side_effect=[busy, response]) as get:
+            runtime = resolve(p.tag, 'stable', ROOT, client=p, read=read)
+        self.assertEqual(set(runtime['upstream']['records']), set(ARCHES))
+        self.assertEqual([call.args[0].full_url for call in get.call_args_list], [url, url])
+
+    def test_source_retry_is_bounded_and_preserves_http_errors(self):
+        url = 'https://raw.githubusercontent.com/1Panel-dev/installer/' + '1' * 40 + '/install.sh'
+        for status, attempts in ((503, 3), (403, 1), (404, 1)):
+            errors = [HTTPError(url, status, 'unavailable', {}, None) for _ in range(attempts)]
+            with self.subTest(status=status), patch('time.sleep'), patch('resolved_transport.urlopen', side_effect=errors) as get:
+                if status == 404:
+                    self.assertEqual(canonical_read(url), {'status': 404, 'body': b''})
+                else:
+                    with self.assertRaisesRegex(ValueError, f'HTTP {status}'):
+                        canonical_read(url)
+                self.assertEqual(get.call_count, attempts)
+
     def test_new_plan_and_each_architecture_bind_exact_assets_without_ci(self):
         p=Publisher();runtime=p.runtime()
         self.assertEqual(runtime['upstream']['source_kind'],SOURCE_KIND)

@@ -119,6 +119,37 @@ class UpperOutcomeTests(unittest.TestCase):
    if row['status']=='failure':row.update(reason='Package step failure' if partial else '',status='failure' if partial else 'success')
   c.manifest['artifacts']=[{'architecture':row['architecture']} for row in c.manifest['outcomes'] if row['status']=='success']
   return c
+ def test_prior_unexpanded_compile_is_not_an_extra_architecture(self):
+  c=self.package_fixture(False)
+  placeholder=dict(c.jobs[0],id=100,name='compile (${{ matrix.arch }})',run_attempt=1,
+                   conclusion='skipped',steps=[],runner_id=None,runner_name=None,
+                   labels=['ubuntu-latest'],completed_at='2030-01-01T00:00:00Z')
+  c.jobs.append(placeholder)
+  for created in ('2030-01-01T00:00:00Z','2030-01-01T00:00:01Z'):
+   placeholder['created_at']=created
+   self.assertEqual(verify_jobs(c.manifest,'v2.99.0',c.executed,c),list(ARCHES))
+  placeholder.pop('created_at')
+  for change in (dict(run_attempt=2),dict(name='compile (unknown)'),dict(status='in_progress'),
+                 dict(conclusion='failure'),dict(steps=[{'name':'Package'}]),dict(runner_id=7),
+                 dict(runner_name='hosted'),dict(run_id=92),dict(head_sha='f'*40),dict(id=1)):
+   c.jobs[-1]=dict(placeholder,**change)
+   with self.subTest(change=change),self.assertRaises(ValueError):
+    verify_jobs(c.manifest,'v2.99.0',c.executed,c)
+  for missing in ('steps','runner_id'):
+   c.jobs[-1]={k:v for k,v in placeholder.items() if k!=missing}
+   with self.subTest(missing=missing),self.assertRaises(ValueError):
+    verify_jobs(c.manifest,'v2.99.0',c.executed,c)
+  c.jobs[-1]=placeholder
+  c.jobs.append(dict(placeholder,id=101))
+  with self.assertRaisesRegex(ValueError,'Duplicate upper job execution'):
+   verify_jobs(c.manifest,'v2.99.0',c.executed,c)
+  c.jobs.pop()
+  c.jobs[3].update(conclusion='skipped',steps=[],runner_id=None)
+  with self.assertRaisesRegex(ValueError,'exact terminal compile job'):
+   verify_jobs(c.manifest,'v2.99.0',c.executed,c)
+  c.jobs.pop(3)
+  with self.assertRaisesRegex(ValueError,'Upper architecture jobs differ'):
+   verify_jobs(c.manifest,'v2.99.0',c.executed,c)
  def test_package_step_outcomes_bind_successful_jobs_and_final_status_gate(self):
   for partial in (False,True):
    c=self.package_fixture(partial)

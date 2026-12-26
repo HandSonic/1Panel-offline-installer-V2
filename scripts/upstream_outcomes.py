@@ -184,6 +184,13 @@ def verify_jobs(manifest, version, commit, client):
         key = (name, execution)
         require(key not in seen and job['id'] not in ids, 'Duplicate upper job execution')
         seen.add(key); ids.add(job['id'])
+        # An unexpanded matrix from a prior attempt has no producer. GitHub
+        # can report completed_at before created_at for this skipped node.
+        if (execution < attempt and name == 'compile (${{ matrix.arch }})' and
+                job.get('status') == 'completed' and job.get('conclusion') == 'skipped' and
+                job.get('steps') == [] and 'runner_id' in job and job['runner_id'] is None and
+                job.get('runner_name') is None):
+            continue
         executions.setdefault(name, []).append(job)
     from native_candidate_input import latest_executed_job
     identity = {'run_id': run_id, 'run_attempt': attempt, 'head_sha': head}
